@@ -30,6 +30,7 @@ env:
   TF_VAR_location: ${{ vars.AZURE_LOCATION || 'uksouth' }}
   TF_VAR_node_vm_size: ${{ vars.NODE_VM_SIZE || 'Standard_D4s_v5' }}
   TF_VAR_node_max_count: ${{ vars.NODE_MAX_COUNT || '3' }}
+  TF_VAR_postgres_sku_name: ${{ vars.POSTGRES_SKU_NAME || 'B_Standard_B1ms' }}
 
 jobs:
   # Offline checks: no credentials, nothing created.
