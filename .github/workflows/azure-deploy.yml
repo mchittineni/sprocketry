@@ -1,0 +1,236 @@
+name: azure-deploy
+
+# Builds every service into the cluster's ACR, installs the cluster add-ons, and hands the app to Argo CD.
+# Run after azure-test.yml has applied the infrastructure.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - azure-test
+    paths:
+      - services/**
+      - deploy/**
+      - scripts/bootstrap-cluster.sh
+      - .github/workflows/azure-deploy.yml
+
+# Never cancel: a half-finished bootstrap leaves the AKS API open to a runner IP until the next run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  TF_DIR: infra/azure/envs/dev
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+jobs:
+  # Reads where to deploy from the Terraform state that azure-test.yml applied.
+  infra:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      acr: ${{ steps.out.outputs.acr }}
+      resource_group: ${{ steps.out.outputs.resource_group }}
+      aks: ${{ steps.out.outputs.aks }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.7
+          terraform_wrapper: false
+
+      - name: Initialize Terraform
+        env:
+          TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP || 'rg-terraform-state' }}
+          TFSTATE_ACCOUNT: ${{ vars.TFSTATE_ACCOUNT }}
+        run: |
+          terraform -chdir="$TF_DIR" init -input=false \
+            -backend-config="resource_group_name=$TFSTATE_RESOURCE_GROUP" \
+            -backend-config="storage_account_name=$TFSTATE_ACCOUNT"
+
+      - name: Read Terraform Outputs
+        id: out
+        run: |
+          acr=$(terraform -chdir="$TF_DIR" output -raw acr_login_server 2>/dev/null || true)
+          if [ -z "$acr" ]; then
+            echo "::error::No infrastructure in the Terraform state. Run azure-test.yml and approve its apply first."
+            exit 1
+          fi
+          {
+            echo "acr=$acr"
+            echo "resource_group=$(terraform -chdir="$TF_DIR" output -raw resource_group)"
+            echo "aks=$(terraform -chdir="$TF_DIR" output -raw aks_cluster_name)"
+          } >> "$GITHUB_OUTPUT"
+
+  # Tests run on pull requests in services.yml; this only builds and pushes, tagged with the commit.
+  build:
+    needs: infra
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [storefront, catalog, cart, shipping, payment, fulfillment, reviews, profile]
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure Azure Credentials
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Login to ACR
+        env:
+          ACR: ${{ needs.infra.outputs.acr }}
+        run: az acr login --name "${ACR%%.*}"
+
+      - name: Setup BuildX
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # AKS nodes are amd64, so one platform is enough here.
+      - name: Build and Push Image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: services/${{ matrix.service }}
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ needs.infra.outputs.acr }}/${{ matrix.service }}:${{ github.sha }}
+            ${{ needs.infra.outputs.acr }}/${{ matrix.service }}:latest
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  # Waits for approval on azure-dev, then installs the add-ons and points Argo CD at this branch.
+  deploy:
+    needs: [infra, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: azure-dev
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      RESOURCE_GROUP: ${{ needs.infra.outputs.resource_group }}
+      AKS: ${{ needs.infra.outputs.aks }}
+      VALUES: deploy/helm/sprocketry/values-azure.yaml
+      TAGS_FILE: deploy/helm/sprocketry/values-image-tags.yaml
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Configure Azure Credentials
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.7
+          terraform_wrapper: false
+
+      - name: Initialize Terraform
+        env:
+          TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP || 'rg-terraform-state' }}
+          TFSTATE_ACCOUNT: ${{ vars.TFSTATE_ACCOUNT }}
+        run: |
+          terraform -chdir="$TF_DIR" init -input=false \
+            -backend-config="resource_group_name=$TFSTATE_RESOURCE_GROUP" \
+            -backend-config="storage_account_name=$TFSTATE_ACCOUNT"
+
+      - name: Setup Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v4.3.0
+
+      # The cluster has no local accounts: kubectl signs in through Entra ID with kubelogin.
+      - name: Install kubectl and kubelogin
+        run: sudo az aks install-cli
+
+      # Only AKS_API_AUTHORIZED_CIDRS may reach the API server, so let this runner in for the run.
+      # Restored at the end, even on failure; Terraform also puts the list back on its next apply.
+      - name: Allow This Runner to Reach the AKS API
+        id: open
+        run: |
+          original=$(az aks show -g "$RESOURCE_GROUP" -n "$AKS" \
+            --query "apiServerAccessProfile.authorizedIpRanges" -o tsv | paste -sd, -)
+          runner="$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')/32"
+          echo "original=$original" >> "$GITHUB_OUTPUT"
+          az aks update -g "$RESOURCE_GROUP" -n "$AKS" \
+            --api-server-authorized-ip-ranges "${original:+$original,}$runner" -o none
+
+      - name: Pin Image Tags to This Commit
+        run: |
+          for svc in storefront catalog cart shipping payment fulfillment reviews profile; do
+            yq -i ".services.\"$svc\".tag = \"$GITHUB_SHA\"" "$TAGS_FILE"
+          done
+
+      # Writes values-azure.yaml from the Terraform outputs if it is missing, installs External Secrets,
+      # Envoy Gateway, Argo Rollouts and Argo CD, and applies the Argo CD app for this branch.
+      - name: Bootstrap Cluster
+        env:
+          TARGET_REVISION: ${{ github.ref_name }}
+        run: ./scripts/bootstrap-cluster.sh
+
+      # Argo CD deploys from Git, so the values it reads must be committed to this branch.
+      - name: Commit Deploy Values
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$VALUES" "$TAGS_FILE"
+          if git diff --cached --quiet; then echo "Deploy values already committed."; exit 0; fi
+          git commit -q -m "chore(deploy): deploy ${GITHUB_SHA::7} to azure dev"
+          git push origin "HEAD:$BRANCH"
+
+      - name: Wait for Argo CD Sync
+        run: |
+          kubectl -n argocd annotate application sprocketry argocd.argoproj.io/refresh=hard --overwrite
+          kubectl -n argocd wait application/sprocketry \
+            --for=jsonpath='{.status.sync.status}'=Synced --timeout=10m
+          kubectl -n argocd wait application/sprocketry \
+            --for=jsonpath='{.status.health.status}'=Healthy --timeout=15m
+
+      - name: Summarize Deploy
+        if: always()
+        run: |
+          {
+            echo '## Azure dev deploy'
+            echo "Images: \`${GITHUB_SHA::7}\`"
+            addr=$(kubectl get gateway/public -n gateway-system -o jsonpath='{.status.addresses[0].value}' 2>/dev/null || true)
+            [ -n "$addr" ] && echo "Storefront: http://$addr"
+            echo '```'
+            kubectl -n sprocketry get pods 2>&1 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore AKS API Authorized Ranges
+        if: always() && steps.open.outcome != 'skipped'
+        env:
+          ORIGINAL: ${{ steps.open.outputs.original }}
+        run: |
+          az aks update -g "$RESOURCE_GROUP" -n "$AKS" \
+            --api-server-authorized-ip-ranges "$ORIGINAL" -o none

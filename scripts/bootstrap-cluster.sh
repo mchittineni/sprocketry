@@ -100,6 +100,8 @@ fi
 
 # Argo CD syncs from Git, so it must point at this repo and see the committed values file.
 REPO_URL=${REPO_URL:-$(git remote get-url origin | sed -E 's#^git@([^:]+):#https://\1/#')}
+# The branch Argo CD syncs. CI sets it to the branch it deploys from.
+TARGET_REVISION=${TARGET_REVISION:-main}
 if ! git ls-files --error-unmatch "$VALUES" >/dev/null 2>&1 || ! git diff --quiet HEAD -- "$VALUES"; then
   echo "WARNING: commit and push $VALUES to $REPO_URL, or Argo CD cannot sync." >&2
 fi
@@ -135,7 +137,8 @@ helm upgrade --install argo-rollouts argo/argo-rollouts \
 # Argo CD, then the app-of-apps that syncs everything else from Git, with this cloud's values file.
 helm upgrade --install argocd argo/argo-cd \
   --version "$ARGOCD_CHART_VERSION" -n argocd --create-namespace --wait
-sed -e "s#repoURL: .*#repoURL: $REPO_URL#" -e "s#values-azure.yaml#$(basename "$VALUES")#" \
+sed -e "s#repoURL: .*#repoURL: $REPO_URL#" -e "s#targetRevision: .*#targetRevision: $TARGET_REVISION#" \
+  -e "s#values-azure.yaml#$(basename "$VALUES")#" \
   deploy/argocd/sprocketry.yaml | kubectl apply -f -
 
 echo "Bootstrap complete. Argo CD is syncing $REPO_URL into namespace 'sprocketry'."
