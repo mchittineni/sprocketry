@@ -25,6 +25,11 @@ env:
   TF_VAR_owner: ${{ vars.TF_OWNER || github.repository_owner }}
   # Empty falls back to whoever runs Terraform: here, the CI service principal.
   TF_VAR_deployer_principal_ids: ${{ vars.DEPLOYER_PRINCIPAL_IDS || '[]' }}
+  # Defaults match variables.tf. Free trial subscriptions can't create VMs in every region, so these
+  # let one pick a region and node size it allows (az vm list-skus -l <region> shows the restrictions).
+  TF_VAR_location: ${{ vars.AZURE_LOCATION || 'uksouth' }}
+  TF_VAR_node_vm_size: ${{ vars.NODE_VM_SIZE || 'Standard_D4s_v5' }}
+  TF_VAR_node_max_count: ${{ vars.NODE_MAX_COUNT || '3' }}
 
 jobs:
   # Offline checks: no credentials, nothing created.
