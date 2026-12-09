@@ -1,5 +1,4 @@
-
-name: Run Azure Login with OIDC
+name: azure-test
 
 on:
   workflow_dispatch:
@@ -7,23 +6,143 @@ on:
     branches:
       - azure-test
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
-permissions:
-  id-token: write
-  contents: read
+permissions: {}
+
+env:
+  CLOUD_DIR: infra/azure
+  TF_DIR: infra/azure/envs/dev
+  # The azurerm provider and backend log in with GitHub's OIDC token, as azure/login does.
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  TF_VAR_subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  TF_VAR_owner: ${{ vars.TF_OWNER || github.repository_owner }}
+  # Empty falls back to whoever runs Terraform: here, the CI service principal.
+  TF_VAR_deployer_principal_ids: ${{ vars.DEPLOYER_PRINCIPAL_IDS || '[]' }}
+
 jobs:
-  build-and-deploy:
+  # Offline checks: no credentials, nothing created.
+  validate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.7
+
+      - name: Format Terraform Files
+        run: terraform fmt -check -recursive "$CLOUD_DIR"
+
+      - name: Initialize Terraform
+        run: terraform -chdir="$TF_DIR" init -backend=false -input=false
+
+      - name: Validate Terraform Configuration
+        run: terraform -chdir="$TF_DIR" validate
+
+      - name: Test Terraform Plan
+        run: terraform -chdir="$TF_DIR" test
+
+      - name: Setup TFLint
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+
+      - name: Run TFLint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        working-directory: ${{ env.CLOUD_DIR }}
+        run: |
+          tflint --init --config "$GITHUB_WORKSPACE/$CLOUD_DIR/.tflint.hcl"
+          tflint --recursive --config "$GITHUB_WORKSPACE/$CLOUD_DIR/.tflint.hcl"
+
+      - name: Install Trivy
+        env:
+          TRIVY_VERSION: 0.75.0
+          TRIVY_SHA256: c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f
+        run: |
+          curl -fsSLo /tmp/trivy.tgz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/trivy.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/trivy.tgz -C /usr/local/bin trivy
+
+      - name: Scan Terraform Misconfigurations
+        run: trivy config --severity HIGH,CRITICAL --exit-code 0 "$CLOUD_DIR"
+
+  # A real plan against the subscription, logged in as spocketry-app over OIDC.
+  plan:
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Configure Azure Credentials
-        uses: azure/login@8c334a195cbb38e46038007b304988d888bf676a
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: 'Run az commands'
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.7
+
+      # The AKS module needs at least one range. Unset, allow only this runner, which is enough to plan.
+      - name: Set AKS API Authorized CIDRs
+        env:
+          AKS_API_AUTHORIZED_CIDRS: ${{ vars.AKS_API_AUTHORIZED_CIDRS }}
         run: |
-          az account show
-          az group list
+          if [ -z "$AKS_API_AUTHORIZED_CIDRS" ]; then
+            AKS_API_AUTHORIZED_CIDRS="[\"$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')/32\"]"
+          fi
+          echo "TF_VAR_aks_api_authorized_cidrs=$AKS_API_AUTHORIZED_CIDRS" >> "$GITHUB_ENV"
+
+      # Remote state once scripts/bootstrap-tfstate.sh has run and TFSTATE_ACCOUNT is set. Until then,
+      # local state, which is as empty as the subscription.
+      - name: Initialize Terraform
+        env:
+          TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP || 'rg-terraform-state' }}
+          TFSTATE_ACCOUNT: ${{ vars.TFSTATE_ACCOUNT }}
+        run: |
+          if [ -n "$TFSTATE_ACCOUNT" ]; then
+            terraform -chdir="$TF_DIR" init -input=false \
+              -backend-config="resource_group_name=$TFSTATE_RESOURCE_GROUP" \
+              -backend-config="storage_account_name=$TFSTATE_ACCOUNT"
+          else
+            echo "::notice::TFSTATE_ACCOUNT is not set: planning against empty local state."
+            printf 'terraform {\n  backend "local" {}\n}\n' > "$TF_DIR/backend_override.tf"
+            terraform -chdir="$TF_DIR" init -input=false
+          fi
+
+      - name: Run Terraform Plan
+        run: terraform -chdir="$TF_DIR" plan -input=false -no-color -lock-timeout=5m -out=tfplan
+
+      - name: Summarize Plan
+        run: |
+          {
+            echo '## Terraform plan: Azure dev'
+            echo '```'
+            terraform -chdir="$TF_DIR" show -no-color tfplan | tail -c 60000
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfplan-azure-dev
+          path: ${{ env.TF_DIR }}/tfplan
+          retention-days: 7
