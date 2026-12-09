@@ -64,6 +64,7 @@ module "postgres" {
   subnet_id           = module.network.postgres_subnet_id
   private_dns_zone_id = module.network.postgres_private_dns_zone_id
   databases           = ["catalog", "shipping", "reviews", "profile", "keycloak"]
+  sku_name            = var.postgres_sku_name
   tags                = local.tags
 
   # The server can only be created once its private DNS zone is linked to the VNet.

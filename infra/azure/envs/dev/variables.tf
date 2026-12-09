@@ -38,6 +38,15 @@ variable "node_max_count" {
   default     = 3
 }
 
+variable "postgres_sku_name" {
+  description = <<-EOT
+    PostgreSQL Flexible Server compute SKU. Burstable B_Standard_B1ms is the cheapest; when a region has
+    no capacity for it (RegionalAllocationFailed), try B_Standard_B2s or GP_Standard_D2ds_v5.
+  EOT
+  type        = string
+  default     = "B_Standard_B1ms"
+}
+
 variable "aks_api_authorized_cidrs" {
   description = <<-EOT
     CIDRs allowed to reach the AKS API from the internet: your IP and the egress range of anything that
