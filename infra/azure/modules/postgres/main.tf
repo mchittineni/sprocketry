@@ -11,7 +11,7 @@ resource "azurerm_postgresql_flexible_server" "this" {
   version                       = var.postgres_version
   sku_name                      = var.sku_name
   storage_mb                    = var.storage_mb
-  zone                          = "1"
+  zone                          = var.zone
   backup_retention_days         = 7
   delegated_subnet_id           = var.subnet_id
   private_dns_zone_id           = var.private_dns_zone_id

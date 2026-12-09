@@ -40,6 +40,15 @@ variable "sku_name" {
   default     = "B_Standard_B1ms"
 }
 
+variable "zone" {
+  description = <<-EOT
+    Availability zone to place the server in. Null lets Azure pick one with capacity: pinning a zone
+    fails with RegionalAllocationFailed whenever that zone runs out of the SKU.
+  EOT
+  type        = string
+  default     = null
+}
+
 variable "storage_mb" {
   description = "Storage size in MB."
   type        = number
