@@ -10,6 +10,9 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: npm
     directories: [/services/storefront, /services/shipping]
@@ -19,6 +22,9 @@ updates:
       default-days: 14
     groups:
       npm:
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
         patterns: ["*"]
 
   - package-ecosystem: gomod
@@ -30,6 +36,9 @@ updates:
     groups:
       go:
         patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: pip
     directory: /services/payment
@@ -39,6 +48,9 @@ updates:
       default-days: 14
     groups:
       python:
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
         patterns: ["*"]
 
   - package-ecosystem: cargo
@@ -50,6 +62,9 @@ updates:
     groups:
       rust:
         patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: maven
     directory: /services/profile
@@ -60,6 +75,9 @@ updates:
     groups:
       java:
         patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: nuget
     directories: [/services/cart, /services/cart/tests]
@@ -69,6 +87,9 @@ updates:
       default-days: 14
     groups:
       dotnet:
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
         patterns: ["*"]
 
   # Base images in each service's Dockerfile.
