@@ -1,6 +1,6 @@
 # Java bytecode is the same on every CPU, so the build stage runs on the builder's own CPU and multi-arch
 # builds need no emulation. Only the runtime stage differs per architecture.
-FROM --platform=$BUILDPLATFORM maven:3.9.16-eclipse-temurin-25 AS build
+FROM --platform=$BUILDPLATFORM maven:3.10.2-eclipse-temurin-25 AS build
 WORKDIR /src
 COPY pom.xml ./
 RUN mvn -B -q dependency:go-offline
@@ -10,7 +10,7 @@ COPY src ./src
 RUN mvn -B -q package -DskipTests \
  && java -Djarmode=tools -jar target/profile.jar extract --destination /out
 
-FROM eclipse-temurin:25.0.4_7-jre-noble
+FROM eclipse-temurin:25.0.5.1_2-jre-noble
 WORKDIR /app
 COPY --from=build /out /app
 # Numeric uid needs no passwd entry, so the runtime stage has no RUN step. Nothing is written outside
