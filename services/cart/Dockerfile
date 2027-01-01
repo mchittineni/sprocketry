@@ -1,6 +1,6 @@
 # The SDK runs on the builder's own CPU and publishes for the target one (-a accepts amd64/arm64),
 # so multi-arch builds need no emulation.
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 ARG TARGETARCH
 WORKDIR /src
 COPY Cart.csproj ./
